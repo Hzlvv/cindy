@@ -5,7 +5,7 @@ import type * as blobStore from './blobStore';
 import type { createBlobStore } from './blobStore';
 import * as ledger from './ledger';
 import type { LedgerDb } from './ledger';
-import { getDbClient } from '../localDb/client/current';
+import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import { createLogger } from '../logger';
 
 export interface IngestedChatImage {
@@ -34,13 +34,19 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     params: { buffer: Uint8Array; mimeType: string; assertStillValid?: () => void },
     db?: LedgerDb,
   ): Promise<IngestedChatImage> {
-    if (!db) getDbClient();
+    const snapshot = db ? null : getCurrentDbClientSnapshot();
+    const database = db ?? getDbClient().drizzle;
+    const assertStillValid = () => {
+      params.assertStillValid?.();
+      if (snapshot && getCurrentDbClientSnapshot() !== snapshot) throw new Error('Chat image owner changed');
+    };
+    assertStillValid();
     const written = await blobStore.writeBlob({
       buffer: params.buffer,
       mimeType: params.mimeType,
-      assertStillValid: params.assertStillValid,
+      assertStillValid,
     });
-    params.assertStillValid?.();
+    assertStillValid();
     await ledger.recordBlob(
       {
         hash: written.hash,
@@ -49,8 +55,9 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
         bytes: written.bytes,
         isCache: false,
       },
-      db,
+      database,
     );
+    assertStillValid();
     return { url: written.url, filename: `${written.hash}${written.ext}` };
   }
 
